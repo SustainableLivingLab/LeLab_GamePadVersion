@@ -35,9 +35,10 @@ PRICE_PER_HOUR = {"l4x1": 0.80, "a10g-large": 1.50, "l40sx1": 1.80, "a100-large"
 GPU_NAMES = {"l4x1": "L4", "a10g-large": "A10G", "l40sx1": "L40S", "a100-large": "A100"}
 # When Hugging Face has no free GPU of one kind, the request waits in its
 # queue (sometimes for half an hour or more). After QUEUE_FALLBACK_S without a
-# machine, LeLab cancels it and asks for the next kind here instead (both fit
-# every policy LeLab trains, at a higher price).
-FALLBACK_FLAVOR = {"l4x1": "a10g-large", "a10g-large": "l40sx1"}
+# machine, LeLab cancels it and asks for the next kind here instead (all fit
+# every policy LeLab trains, each at a higher price; the A100 is the last
+# resort, often free when the others aren't but about three times the L4).
+FALLBACK_FLAVOR = {"l4x1": "a10g-large", "a10g-large": "l40sx1", "l40sx1": "a100-large"}
 QUEUE_FALLBACK_S = 120
 IMAGE = "huggingface/lerobot-gpu:latest"
 PORT = 8000
@@ -234,7 +235,11 @@ def _steps(server: dict, stage: str, health: dict | None, now: float) -> list[di
         skipped = server.get("skipped_flavors") or []
         if skipped:
             names = " or ".join(GPU_NAMES.get(f, f) for f in skipped)
-            queue_label = f"No {names} GPU was free, so waiting for an {GPU_NAMES.get(server['flavor'], server['flavor'])} instead"
+            price = PRICE_PER_HOUR.get(server["flavor"])
+            queue_label = (
+                f"No {names} GPU was free, so waiting for an {GPU_NAMES.get(server['flavor'], server['flavor'])}"
+                " instead" + (f" (about ${price:.2f} per hour)" if price else "")
+            )
         if stage != "RUNNING":
             out.append(step("queue", queue_label, "active",
                             now - server["started_at"], machine_last.get("queue")))

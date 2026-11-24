@@ -1,6 +1,6 @@
 """Finding Lesson 6's coloured cubes in the top camera's picture.
 
-Lesson 6 sorts two cubes (e.g. white and orange) with one AI that takes a
+Lesson 6 sorts two cubes (e.g. green and orange) with one AI that takes a
 task sentence per cube. While the AI runs, CubeWatcher looks at the table a
 few times a second, finds the cubes between the baskets and, once it clearly
 sees one there, switches the run's task to that cube's sentence, so the
@@ -73,8 +73,8 @@ COLOR_MARGIN = 0.6
 # claw holds is hidden under it, so the task doesn't flip mid-pick either.
 STABLE_LOOKS = 3
 # Weight of lightness against hue (Lab's L against a, b) when comparing
-# colours: lighting mostly changes how light a colour looks, so a white cube
-# in a dim room should still be nearer white than orange.
+# colours: lighting mostly changes how light a colour looks, so a cube in a
+# dim room should still be nearer its own colour than the other cube's.
 LIGHTNESS_WEIGHT = 0.35
 _WEIGHTS = np.array([LIGHTNESS_WEIGHT, 1.0, 1.0], dtype=np.float32)
 
@@ -150,10 +150,14 @@ class CubeWatcher:
     """Finds the cubes between the baskets and decides when to switch tasks.
 
     config (from the app): {"camera": "top", "x": 0.5, "y": 0.6,
-    "table": [r, g, b], "cubes": [{"name": "white", "rgb": [r, g, b],
+    "table": [r, g, b], "cubes": [{"name": "green", "rgb": [r, g, b],
     "area": 0.006, "task": "..."}, ...], "baskets": [{"x": 0.2, "y": 0.5,
-    "outline": [[x, y], ...]}, ...]}. x / y are fractions of the picture,
-    area a share of it; area and baskets may be missing.
+    "outline": [[x, y], ...]}, ...], "arm": {"x": 0.5, "y": 0.05}}. x / y
+    are fractions of the picture, area a share of it; area, baskets and arm
+    may be missing.
+
+    The cube to do first is the one nearest the arm's base when "arm" is
+    given (Lesson 7, several cubes at once), else nearest the middle spot.
     """
 
     def __init__(self, config: dict[str, Any], current_task: str):
@@ -164,6 +168,10 @@ class CubeWatcher:
         if not self.cubes:
             raise ValueError("no cube colours to look for")
         self.baskets = [b for b in config.get("baskets") or [] if "x" in b and "y" in b]
+        arm = config.get("arm") or {}
+        self.order_from = (
+            (float(arm["x"]), float(arm["y"])) if "x" in arm and "y" in arm else (self.x, self.y)
+        )
         # Reference colours: table first, then each cube.
         self._refs = _lab(np.array([config["table"], *[c["rgb"] for c in self.cubes]], dtype=np.uint8))
         gaps = np.linalg.norm(self._refs[:, None, :] - self._refs[None, :, :], axis=2)
@@ -201,7 +209,8 @@ class CubeWatcher:
 
     def find(self, frame_rgb: np.ndarray) -> list[dict[str, Any]]:
         """The cube-sized patches of each cube's colour in the search area,
-        nearest the middle spot first: name, centre, box (fractions)."""
+        the one to do first first (see the class): name, centre, box
+        (fractions)."""
         small = _small(frame_rgb)
         h, w = small.shape[:2]
         search = self._search_mask(h, w)
@@ -226,7 +235,9 @@ class CubeWatcher:
                         "x": round(cx / w, 4),
                         "y": round(cy / h, 4),
                         "box": [round(left / w, 4), round(top / h, 4), round(bw / w, 4), round(bh / h, 4)],
-                        "_d": float(np.hypot(cx / w - self.x, (cy / h - self.y) * h / w)),
+                        "_d": float(
+                            np.hypot(cx / w - self.order_from[0], (cy / h - self.order_from[1]) * h / w)
+                        ),
                     }
                 )
         found.sort(key=lambda f: f["_d"])
@@ -235,7 +246,7 @@ class CubeWatcher:
         return found
 
     def look(self, frame_rgb: np.ndarray) -> str | None:
-        """Name of the cube to do now (nearest the middle spot), or None."""
+        """Name of the cube to do now (the first one find() lists), or None."""
         self.found = self.find(frame_rgb)
         self.seen = self.found[0]["name"] if self.found else None
         return self.seen
