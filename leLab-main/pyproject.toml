@@ -20,6 +20,8 @@ dependencies = [
     # frontend can match a camera to its browser deviceId (issues #12, #16).
     # Guarded by try/except at the call site, so its absence degrades gracefully.
     "pygrabber>=0.2 ; sys_platform == 'win32'",
+    # Lesson 7's voice commands: speech to text on this computer (lelab/speech.py).
+    "faster-whisper>=1.1",
 ]
 
 [project.optional-dependencies]

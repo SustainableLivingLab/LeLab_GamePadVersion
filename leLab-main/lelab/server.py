@@ -454,6 +454,45 @@ def cube_find(request: CubeFindRequest):
     return {"success": True, **watcher.view(h / w)}
 
 
+@app.post("/speech/load")
+async def speech_load():
+    """Get the speech model ready (downloads it the first time), so the
+    first voice command doesn't wait for it."""
+    from . import speech
+
+    if not speech.available():
+        raise HTTPException(
+            status_code=501, detail="Voice commands need faster-whisper. Run: uv pip install faster-whisper"
+        )
+    try:
+        await asyncio.to_thread(speech.load)
+    except Exception as exc:  # download or load failed (e.g. no internet the first time)
+        logger.exception("Could not load the speech model")
+        raise HTTPException(status_code=503, detail=f"Could not get the speech model ready: {exc}") from exc
+    return {"success": True}
+
+
+@app.post("/speech/transcribe")
+async def speech_transcribe(request: Request):
+    """Turn a voice command into text. The body is the recorded sound as
+    16 kHz mono 16-bit PCM."""
+    from . import speech
+
+    if not speech.available():
+        raise HTTPException(
+            status_code=501, detail="Voice commands need faster-whisper. Run: uv pip install faster-whisper"
+        )
+    pcm = await request.body()
+    try:
+        text = await asyncio.to_thread(speech.transcribe, pcm)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Voice command failed")
+        raise HTTPException(status_code=500, detail=f"Could not understand the recording: {exc}") from exc
+    return {"success": True, "text": text}
+
+
 @app.get("/inference-camera-picture")
 def inference_camera_picture():
     """The top camera picture of the running AI (the run holds the camera, so

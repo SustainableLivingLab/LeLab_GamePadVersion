@@ -3,7 +3,7 @@
 LeLab writes the sentence to a small file and gives the rollout process its
 path in LELAB_TASK_FILE; the process re-reads it (only when the file changed)
 each time the policy plans. Switching the sentence (e.g. Lesson 6's blue /
-green cube) then takes effect at the next plan, with the same model loaded.
+blue cube) then takes effect at the next plan, with the same model loaded.
 """
 
 from __future__ import annotations

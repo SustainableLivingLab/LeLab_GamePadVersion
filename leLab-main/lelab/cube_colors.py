@@ -1,6 +1,6 @@
 """Finding Lesson 6's coloured cubes in the top camera's picture.
 
-Lesson 6 sorts two cubes (e.g. green and orange) with one AI that takes a
+Lesson 6 sorts two cubes (e.g. blue and orange) with one AI that takes a
 task sentence per cube. While the AI runs, CubeWatcher looks at the table a
 few times a second, finds the cubes between the baskets and, once it clearly
 sees one there, switches the run's task to that cube's sentence, so the
@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +74,12 @@ COLOR_MARGIN = 0.6
 # so a hand or the claw passing over the table doesn't flip it. A cube the
 # claw holds is hidden under it, so the task doesn't flip mid-pick either.
 STABLE_LOOKS = 3
+# With an approved plan (Lesson 7): a planned cube still counts as on its spot
+# when a cube of its colour is found within this share of the picture's width
+# of it (a nudge), and is done once its spot has stayed empty this long (long
+# enough that the claw hiding it while picking it up doesn't count).
+PLAN_REACH = 0.06
+PLAN_DONE_AFTER_S = 5.0
 # Weight of lightness against hue (Lab's L against a, b) when comparing
 # colours: lighting mostly changes how light a colour looks, so a cube in a
 # dim room should still be nearer its own colour than the other cube's.
@@ -150,7 +158,7 @@ class CubeWatcher:
     """Finds the cubes between the baskets and decides when to switch tasks.
 
     config (from the app): {"camera": "top", "x": 0.5, "y": 0.6,
-    "table": [r, g, b], "cubes": [{"name": "green", "rgb": [r, g, b],
+    "table": [r, g, b], "cubes": [{"name": "blue", "rgb": [r, g, b],
     "area": 0.006, "task": "..."}, ...], "baskets": [{"x": 0.2, "y": 0.5,
     "outline": [[x, y], ...]}, ...], "arm": {"x": 0.5, "y": 0.05}}. x / y
     are fractions of the picture, area a share of it; area, baskets and arm
@@ -158,6 +166,12 @@ class CubeWatcher:
 
     The cube to do first is the one nearest the arm's base when "arm" is
     given (Lesson 7, several cubes at once), else nearest the middle spot.
+
+    With "plan" ([{"name", "x", "y", "box"}, ...], approved in the app before
+    the run) the watcher follows that list instead and never adds to it: it
+    only checks the planned cubes' spots, so a phantom elsewhere (glare, a
+    basket rim, the claw) changes nothing. The first cube not done is the
+    task; it is done once its spot stays empty for PLAN_DONE_AFTER_S.
     """
 
     def __init__(self, config: dict[str, Any], current_task: str):
@@ -184,6 +198,15 @@ class CubeWatcher:
         self._streak: tuple[str | None, int] = (None, 0)
         # False until the camera has first seen a cube.
         self._decided = False
+        names = {c["name"] for c in self.cubes}
+        self.plan = [
+            {**item, "done": False}
+            for item in config.get("plan") or []
+            if item.get("name") in names and "x" in item and "y" in item
+        ]
+        self._empty_since: float | None = None
+        # The plan step whose task was last handed out (None before the first).
+        self._plan_sent: int | None = None
 
     def search_radius(self, aspect: float) -> float:
         """Search circle radius as a share of the picture's width (aspect =
@@ -251,8 +274,50 @@ class CubeWatcher:
         self.seen = self.found[0]["name"] if self.found else None
         return self.seen
 
+    def plan_step(self) -> int | None:
+        """Index of the planned cube being done now, or None when all are."""
+        return next((i for i, item in enumerate(self.plan) if not item["done"]), None)
+
+    def _follow_plan(self, frame_rgb: np.ndarray) -> str | None:
+        self.found = self.find(frame_rgb)
+        h, w = frame_rgb.shape[:2]
+        step = self.plan_step()
+        if step is not None:
+            item = self.plan[step]
+            there = any(
+                f["name"] == item["name"]
+                and math.hypot(f["x"] - item["x"], (f["y"] - item["y"]) * h / w) < PLAN_REACH
+                for f in self.found
+            )
+            now = time.monotonic()
+            if there:
+                self._empty_since = None
+            elif self._empty_since is None:
+                self._empty_since = now
+            elif now - self._empty_since >= PLAN_DONE_AFTER_S:
+                item["done"] = True
+                self._empty_since = None
+                logger.info("Plan: cube %d (%s) is done", step + 1, item["name"])
+                step = self.plan_step()
+                if step is None:
+                    logger.info("Plan: every cube is done")
+        self.seen = self.plan[step]["name"] if step is not None else None
+        # Hand out each step's task once, so a task button pressed mid-run
+        # holds until the next cube.
+        if step is None or step == self._plan_sent:
+            return None
+        self._plan_sent = step
+        task = next((c.get("task") for c in self.cubes if c["name"] == self.seen), None)
+        if not task or task == self.task:
+            return None
+        self.task = task
+        logger.info("Plan: cube %d (%s), task is now %r", step + 1, self.seen, task)
+        return task
+
     def update(self, frame_rgb: np.ndarray) -> str | None:
         """Look again; returns the new task when it should change, else None."""
+        if self.plan:
+            return self._follow_plan(frame_rgb)
         seen = self.look(frame_rgb)
         name, count = self._streak
         if seen != name:
@@ -272,7 +337,22 @@ class CubeWatcher:
         return task
 
     def view(self, aspect: float = 0.75) -> dict[str, Any]:
-        """What the app draws over the camera picture."""
+        """What the app draws over the camera picture. With a plan: the
+        planned cubes not done yet (numbered as planned), and the plan."""
+        if self.plan:
+            step = self.plan_step()
+            return {
+                "seen": self.seen,
+                "cubes": [
+                    {k: item[k] for k in ("name", "x", "y", "box") if k in item} | {"number": i + 1}
+                    for i, item in enumerate(self.plan)
+                    if not item["done"]
+                ],
+                "search": {"x": self.x, "y": self.y, "r": round(self.search_radius(aspect), 4)},
+                "plan": [{"name": item["name"], "done": item["done"]} for item in self.plan],
+                "current": step,
+                "finished": step is None,
+            }
         return {
             "seen": self.seen,
             "cubes": self.found,
